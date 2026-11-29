@@ -5,6 +5,7 @@ import { FSC_LABEL, FSC_MAX_AGE_DAYS, FSC_PRESS_RSS, FSC_SOURCE_NAME } from "./s
 import { COMPANY_SEARCHES, INDUSTRY_SEARCH, buildSearchQuery, googleNewsUrl } from "./sources/google-news";
 import { SourceError, type TextFetcher } from "./sources/http";
 import { parseFeed, type RawEntry } from "./sources/parse";
+import { isSportsNews, similarity, titleShingles } from "./noise";
 import { includesAny, stripSourceSuffix, titleKey } from "./text";
 import type { CollectResult, FeedItem, FeedQuery, Origin, SourceStatus } from "./types";
 
@@ -12,6 +13,12 @@ const DAY_MS = 86_400_000;
 /** 출처 서버에 한꺼번에 보내는 요청 수. 늘리지 않는다. */
 const CONCURRENCY = 4;
 export const MAX_ITEMS = 200;
+/** 제목이 이만큼 겹치면 같은 내용을 받아 쓴 기사로 본다. 실제 기사 제목으로 맞춘 값이다. */
+const SIMILAR_TITLE = 0.35;
+/** 같은 내용으로 묶는 보도 시각 차이 */
+const SIMILAR_WINDOW_MS = 3 * DAY_MS;
+/** 이보다 글자 묶음이 적은 짧은 제목은 우연히 겹치기 쉬워 완전히 같을 때만 묶는다. */
+const MIN_SHINGLES = 4;
 
 /** 외부 피드 하나를 읽는 작업 */
 export interface Task {
@@ -105,10 +112,15 @@ function toItem(entry: RawEntry, task: Task, query: FeedQuery, now: Date): FeedI
   const title =
     task.origin === "google-news" ? stripSourceSuffix(entry.title, entry.sourceName) : entry.title;
   if (task.mustMention.length > 0 && !includesAny(title, task.mustMention)) return null;
+  if (task.origin === "google-news" && isSportsNews(title, entry.sourceName)) return null;
 
   const published = entry.publishedAt ?? now;
   const age = now.getTime() - published.getTime();
   if (age > task.maxAgeDays * DAY_MS || age < -DAY_MS) return null;
+
+  // 종류가 정해진 뒤에는 그 종류의 기간을 따른다. 예: 가치관 검색에서 나왔어도 최근 동향이면 7일까지만 둔다.
+  const category = classify(title, task.hint);
+  if (age > maxAgeFor(category, task) * DAY_MS) return null;
 
   const url = canonicalUrl(entry.link);
   const isFsc = task.origin === "fsc";
@@ -119,7 +131,7 @@ function toItem(entry: RawEntry, task: Task, query: FeedQuery, now: Date): FeedI
     sourceName: entry.sourceName ?? (isFsc ? FSC_SOURCE_NAME : hostLabel(entry.link)),
     sourceUrl: entry.sourceUrl ?? (isFsc ? "https://www.fsc.go.kr" : null),
     publishedAt: published.toISOString(),
-    category: classify(title, task.hint),
+    category,
     companies: query.companies
       .filter((company) => includesAny(title, [company.name, ...company.aliases]))
       .map((company) => company.name),
@@ -127,6 +139,12 @@ function toItem(entry: RawEntry, task: Task, query: FeedQuery, now: Date): FeedI
     origin: task.origin,
     related: 0,
   };
+}
+
+/** 정보 종류별로 목록에 남기는 기간(일) */
+function maxAgeFor(category: CategoryId, task: Task): number {
+  if (category === "industry") return task.hint === "industry" ? task.maxAgeDays : INDUSTRY_SEARCH.maxAgeDays;
+  return COMPANY_SEARCHES.find((plan) => plan.hint === category)?.maxAgeDays ?? task.maxAgeDays;
 }
 
 /** 두 분류가 다르면 더 구체적인 쪽(최근 동향이 아닌 쪽)을 고른다. */
@@ -160,22 +178,48 @@ function mergeSyndicated(a: FeedItem, b: FeedItem): FeedItem {
   };
 }
 
-export function dedupeItems(items: readonly FeedItem[]): FeedItem[] {
+interface ClusterMember {
+  key: string;
+  shingles: Set<string>;
+  time: number;
+}
+
+function isSameStory(member: ClusterMember, candidate: ClusterMember): boolean {
+  if (Math.abs(member.time - candidate.time) > SIMILAR_WINDOW_MS) return false;
+  if (member.key.length >= 6 && member.key === candidate.key) return true;
+  if (member.shingles.size < MIN_SHINGLES || candidate.shingles.size < MIN_SHINGLES) return false;
+  return similarity(member.shingles, candidate.shingles) >= SIMILAR_TITLE;
+}
+
+/**
+ * 같은 주소는 하나로 합치고, 같은 보도자료를 받아 쓴 기사처럼 제목이 거의 같은 글은 묶는다.
+ * 묶인 글은 가장 최근 기사 하나를 대표로 남기고 나머지는 related로 센다.
+ * @param names 제목 비교에서 뺄 관심 대상 이름. 모든 글에 들어 있어 비슷해 보이게 만들기 때문이다.
+ */
+export function dedupeItems(items: readonly FeedItem[], names: readonly string[] = []): FeedItem[] {
   const byUrl = new Map<string, FeedItem>();
   for (const item of items) {
     const existing = byUrl.get(item.url);
     byUrl.set(item.url, existing ? mergeSameArticle(existing, item) : item);
   }
 
-  const byTitle = new Map<string, FeedItem>();
-  for (const item of byUrl.values()) {
-    const normalized = titleKey(item.title);
-    // 너무 짧은 제목은 우연히 겹칠 수 있으니 주소로 구분한다.
-    const key = normalized.length >= 6 ? normalized : `url:${item.url}`;
-    const existing = byTitle.get(key);
-    byTitle.set(key, existing ? mergeSyndicated(existing, item) : item);
+  const newestFirst = [...byUrl.values()].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+  const clusters: { item: FeedItem; members: ClusterMember[] }[] = [];
+  for (const item of newestFirst) {
+    const candidate: ClusterMember = {
+      key: titleKey(item.title),
+      shingles: titleShingles(item.title, names),
+      time: Date.parse(item.publishedAt),
+    };
+    const cluster = clusters.find((entry) => entry.members.some((member) => isSameStory(member, candidate)));
+    if (cluster) {
+      cluster.item = mergeSyndicated(cluster.item, item);
+      cluster.members.push(candidate);
+    } else {
+      clusters.push({ item, members: [candidate] });
+    }
   }
-  return [...byTitle.values()];
+  return clusters.map((cluster) => cluster.item);
 }
 
 function describeError(reason: unknown): string {
@@ -266,7 +310,11 @@ export async function collectItems(query: FeedQuery, options: CollectOptions): P
   });
 
   const wanted = new Set<CategoryId>(query.categories);
-  const items = dedupeItems(collected.filter((item) => wanted.has(item.category)))
+  const names = [...query.companies.flatMap((company) => [company.name, ...company.aliases]), ...query.industries];
+  const items = dedupeItems(
+    collected.filter((item) => wanted.has(item.category)),
+    names,
+  )
     .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || a.title.localeCompare(b.title, "ko"))
     .slice(0, options.maxItems ?? MAX_ITEMS);
 

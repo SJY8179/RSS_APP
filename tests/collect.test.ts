@@ -142,6 +142,76 @@ describe("dedupeItems", () => {
   });
 });
 
+describe("dedupeItems: 받아 쓴 기사 묶기", () => {
+  const item = (id: string, title: string, hoursAgo: number, sourceName = `언론${id}`): FeedItem => ({
+    id,
+    title,
+    url: `https://example.com/${id}`,
+    sourceName,
+    sourceUrl: null,
+    publishedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+    category: "direction",
+    companies: ["가온은행"],
+    industries: [],
+    origin: "google-news",
+    related: 0,
+  });
+
+  it("제목이 조금씩 다른 같은 소식은 하나로 묶고, 다른 소식은 남긴다", () => {
+    const merged = dedupeItems(
+      [
+        item("a", "가온은행 자회사, 베트남 QR결제 진출…서비스 12개국 확대", 5),
+        item("b", "가온은행 자회사, 베트남 QR결제 시작…12개국으로 확대", 3),
+        item("c", "가온은행, 베트남 QR결제 서비스 오픈…12개국 확대", 1),
+        item("d", "가온은행, 하반기 신입 행원 200명 채용", 2),
+      ],
+      ["가온은행"],
+    );
+    expect(merged).toHaveLength(2);
+    const story = merged.find((entry) => entry.title.includes("QR결제"));
+    expect(story?.id).toBe("c");
+    expect(story?.related).toBe(2);
+  });
+
+  it("며칠 떨어진 같은 제목은 다른 소식으로 본다", () => {
+    const merged = dedupeItems(
+      [item("a", "가온은행 금융소식 모음", 1), item("b", "가온은행 금융소식 모음", 24 * 5)],
+      ["가온은행"],
+    );
+    expect(merged).toHaveLength(2);
+  });
+});
+
+describe("collectItems: 정보 종류별 기간", () => {
+  it("가치관 검색에서 나왔어도 최근 동향으로 분류되면 7일이 지난 글은 뺀다", async () => {
+    const old = new Date(NOW.getTime() - 20 * 86_400_000).toUTCString();
+    const feed = `<rss version="2.0"><channel>
+      <item><title>가온은행 본점 이전 - 예시경제</title><link>https://news.google.com/rss/articles/old</link><pubDate>${old}</pubDate><source url="https://example.com">예시경제</source></item>
+      <item><title>가온은행 인재상 개편 - 예시경제</title><link>https://news.google.com/rss/articles/values</link><pubDate>${old}</pubDate><source url="https://example.com">예시경제</source></item>
+    </channel></rss>`;
+    const onlyValues: TextFetcher = async (url) =>
+      url.includes(encodeURIComponent("인재상")) ? feed : `<rss version="2.0"><channel></channel></rss>`;
+    const result = await collectItems(
+      query({ companies: [{ name: "가온은행", aliases: [] }], industries: [], includeFsc: false }),
+      { fetchText: onlyValues, now: NOW },
+    );
+    expect(result.items.map((entry) => entry.title)).toEqual(["가온은행 인재상 개편"]);
+  });
+
+  it("스포츠 경기 기사는 목록에 넣지 않는다", async () => {
+    const recent = new Date(NOW.getTime() - 3_600_000).toUTCString();
+    const feed = `<rss version="2.0"><channel>
+      <item><title>여자농구 가온은행, 3연승 - 예시경제</title><link>https://news.google.com/rss/articles/s1</link><pubDate>${recent}</pubDate><source url="https://example.com">예시경제</source></item>
+      <item><title>가온은행, 해외 결제망 확대 - 예시경제</title><link>https://news.google.com/rss/articles/s2</link><pubDate>${recent}</pubDate><source url="https://example.com">예시경제</source></item>
+    </channel></rss>`;
+    const result = await collectItems(
+      query({ companies: [{ name: "가온은행", aliases: [] }], industries: [], includeFsc: false }),
+      { fetchText: async () => feed, now: NOW },
+    );
+    expect(result.items.map((entry) => entry.title)).toEqual(["가온은행, 해외 결제망 확대"]);
+  });
+});
+
 describe("canonicalUrl", () => {
   it("추적 파라미터와 해시를 지운다", () => {
     expect(canonicalUrl("https://news.google.com/rss/articles/x?oc=5&utm_source=a#top")).toBe(

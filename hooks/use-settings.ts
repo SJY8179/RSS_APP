@@ -25,7 +25,8 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   companies: [],
   industries: [],
-  includeFsc: true,
+  // 금융위원회 RSS는 배포 환경에서 응답하지 않을 때가 있어 기본으로 끄고, 필요한 사람만 켠다.
+  includeFsc: false,
   feedCategories: [...CATEGORY_IDS],
 };
 
