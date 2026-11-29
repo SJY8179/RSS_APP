@@ -9,7 +9,8 @@ import { includesAny, stripSourceSuffix, titleKey } from "./text";
 import type { CollectResult, FeedItem, FeedQuery, Origin, SourceStatus } from "./types";
 
 const DAY_MS = 86_400_000;
-const CONCURRENCY = 6;
+/** 출처 서버에 한꺼번에 보내는 요청 수. 늘리지 않는다. */
+const CONCURRENCY = 4;
 export const MAX_ITEMS = 200;
 
 /** 외부 피드 하나를 읽는 작업 */

@@ -15,7 +15,7 @@
 RSS 리더 ── GET /feed.xml?…          → RSS 2.0
 
 두 경로 모두 lib/feed-service.ts → lib/collect.ts 를 거친다.
-collect: 검색 계획 → 출처 조회(동시 6개) → 피드 해석 → 관련 글만 남김 → 분류 → 중복 묶기 → 최신순 정렬
+collect: 검색 계획 → 출처 조회(동시 4개) → 피드 해석 → 관련 글만 남김 → 분류 → 중복 묶기 → 최신순 정렬
 ```
 
 ## 피드 주소 형식
@@ -104,6 +104,28 @@ RSS 리더에 등록된 주소는 사용자가 바꾸기 전까지 계속 쓰인
 2. 환경 변수는 넣지 않아도 된다. 공유 미리보기에 쓸 주소를 고정하려면 `NEXT_PUBLIC_SITE_URL`을 넣는다.
 3. 함수 지역은 `vercel.json`에서 서울(`icn1`)로 정했다. 금융위원회 사이트와 한국어 검색 결과에 가까운 곳에서 요청하기 위해서다.
 4. `main`에 올리면 프로덕션, 다른 브랜치와 PR은 미리보기 배포가 된다. GitHub Actions(`.github/workflows/ci.yml`)가 같은 커밋으로 lint, 타입 검사, 테스트, 빌드를 돌린다. Actions 결과가 Vercel 배포를 막지는 않으므로, 실패 표시가 뜨면 바로 고친다.
+
+## 보안과 운영
+
+서비스는 누구나 쓸 수 있게 열려 있다. 그래서 비밀 값이 새지 않는 것, 출처 서버에 무리를 주지 않는 것, 남이 호출해도 계정이 멈추지 않는 것을 지킨다.
+
+**코드에서 지키는 것**
+
+- 비밀 값이 없다. API 키, 데이터베이스, 로그인이 없고 환경 변수도 모두 선택 사항이다. 앞으로 키가 생기면 Vercel 환경 변수에만 넣고 `NEXT_PUBLIC_`을 붙이지 않는다. `.env*.local`은 커밋하지 않는다.
+- 개인 정보를 밖에 내보내지 않는다. 화면과 코드에 개인 계정이나 이름이 없다. 출처에 보내는 User-Agent는 `GwansimFeed/0.1`과 공개 주소의 `/guide`만 밝힌다. 배포마다 붙는 `VERCEL_URL`에는 계정 이름이 들어가므로 밖에 보이는 곳에 쓰지 않는다.
+- 출처에는 공개된 RSS 주소만 요청한다. 같은 주소는 30분에 한 번, 동시에 4개까지, 한 요청에서 최대 56건, 새 검색은 18초 안에서만 시작한다.
+- 모든 환경에 `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`를 붙인다. 프로덕션에는 `Content-Security-Policy`(외부 스크립트·연결·iframe 삽입 차단), `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy`를 더한다. v0 미리보기가 iframe을 써야 해서 이 셋은 프로덕션에만 둔다.
+- 의존성은 Dependabot이 매주 PR로 올린다(`.github/dependabot.yml`). GitHub Actions는 커밋 해시로 고정했고, CI는 저장소 읽기 권한만 쓰며 체크아웃한 인증 정보를 남기지 않는다.
+
+**대시보드에서 해 두는 것**
+
+| 어디서 | 설정 |
+| --- | --- |
+| Vercel Firewall | `/feed.xml`, `/api/` 경로에 IP당 요청 제한 규칙 하나 |
+| Vercel Deployment Protection | 미리보기 배포 보호(Standard Protection) 기본값 유지 |
+| GitHub 저장소 설정 | Dependabot alerts와 security updates, secret scanning과 push protection 켜기 |
+| GitHub 저장소 규칙 | `main`은 PR로만 합치고 CI 통과를 조건으로 둔다 |
+| GitHub, Vercel 계정 | 2단계 인증 |
 
 ## 위험과 대응
 

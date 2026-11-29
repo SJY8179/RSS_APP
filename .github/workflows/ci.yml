@@ -9,6 +9,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# 저장소 읽기 권한만 쓴다. 비밀 값은 쓰지 않는다.
 permissions:
   contents: read
 
@@ -19,12 +20,15 @@ jobs:
     env:
       NEXT_TELEMETRY_DISABLED: 1
     steps:
-      - uses: actions/checkout@v6
+      # 액션은 태그 대신 커밋 해시로 고정한다. 태그가 바뀌어도 검증한 코드만 돈다. 업데이트는 Dependabot이 PR로 올린다.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       # package.json의 packageManager 버전을 그대로 설치한다.
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
           cache: pnpm
