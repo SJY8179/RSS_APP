@@ -123,7 +123,7 @@ RSS 리더에 등록된 주소는 사용자가 바꾸기 전까지 계속 쓰인
 
 | 어디서 | 설정 |
 | --- | --- |
-| Vercel Firewall | `/feed.xml`, `/api/` 경로에 IP당 요청 제한 규칙 하나 |
+| Vercel Firewall | `/feed.xml`, `/api/` 경로에 IP당 요청 제한 규칙 하나. 2026-11-30 적용: 경로 식 `^/(api/\|feed\.xml$)`, 60초 고정 창에 60회, 넘으면 429 |
 | Vercel Deployment Protection | 미리보기 배포 보호(Standard Protection) 기본값 유지 |
 | GitHub 저장소 설정 | Dependabot alerts와 security updates, secret scanning과 push protection 켜기 |
 | GitHub 저장소 규칙 | `main`은 PR로만 합치고 CI 통과를 조건으로 둔다 |
